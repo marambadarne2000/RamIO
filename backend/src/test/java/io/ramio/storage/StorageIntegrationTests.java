@@ -39,8 +39,16 @@ class StorageIntegrationTests {
     void usesRealPostgresqlAndReapplyingFlywayDoesNotRecreateTables() {
         assertThat(jdbc.queryForObject("select current_database()", String.class)).isEqualTo("ramio_test");
         assertThat(jdbc.queryForObject("select version()", String.class)).startsWith("PostgreSQL 17.");
-        assertThat(flyway.info().applied()).hasSize(10);
+        var appliedVersions = java.util.Arrays.stream(flyway.info().applied())
+                .map(migration -> migration.getVersion().toString()).toList();
+        assertThat(appliedVersions).contains("1", "11");
+        assertThat(flyway.info().pending()).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM pg_indexes WHERE tablename='website_audits' AND indexname='website_audits_comparison_identity_idx'", Integer.class)).isEqualTo(1);
+        long originalTable = jdbc.queryForObject("SELECT 'websites'::regclass::oid::bigint", Long.class);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
+        assertThat(java.util.Arrays.stream(flyway.info().applied())
+                .map(migration -> migration.getVersion().toString()).toList()).isEqualTo(appliedVersions);
+        assertThat(jdbc.queryForObject("SELECT 'websites'::regclass::oid::bigint", Long.class)).isEqualTo(originalTable);
     }
 
     @Test
