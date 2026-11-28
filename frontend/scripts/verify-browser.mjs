@@ -72,10 +72,13 @@ try {
   assert.equal(await page.locator('.mobile-navigation').isVisible(), false)
   await noOverflow()
   const scrollRegion = page.getByRole('region', { name: 'פרטי האתרים — אפשר לגלול אופקית' })
-  if (await scrollRegion.count()) {
+  // Responsive cards can fit the viewport without any horizontal scroll range.
+  // Exercise keyboard scrolling only when the named region actually overflows.
+  if (await scrollRegion.count() && await scrollRegion.evaluate(element => element.scrollWidth > element.clientWidth + 1)) {
     await scrollRegion.focus()
-    await page.keyboard.press('ArrowLeft')
-    await page.waitForFunction(() => Math.abs(document.querySelector('.table-scroll')?.scrollLeft ?? 0) > 0)
+    const direction = await scrollRegion.evaluate(element => getComputedStyle(element).direction)
+    await page.keyboard.press(direction === 'rtl' ? 'ArrowLeft' : 'ArrowRight')
+    await page.waitForFunction(element => Math.abs(element.scrollLeft) > 0, await scrollRegion.elementHandle())
   }
   await page.goto(base, { waitUntil: 'networkidle' })
   await waitForData()
