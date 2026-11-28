@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+.tools
+.idea
+.vscode
+**/node_modules
+**/target
+**/dist
+**/*.log
+**/*.tsbuildinfo

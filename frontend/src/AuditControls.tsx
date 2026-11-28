@@ -1,0 +1,106 @@
+import {ActionEvidence,actionEvidenceHtml} from './ActionEvidence'
+import type {ActionEvidenceData} from './ActionEvidence'
+import {coverageInventoryHtml} from './CoverageInventory'
+import { requirementReport } from './requirement-report'
+import { useEffect, useRef, useState } from 'react'
+import { X, FileDown, ScanSearch } from 'lucide-react'
+import { Link } from 'react-router'
+import { remediation } from './remediation'
+import { ExplorationEvidence, expectation, outcomeLabel, planObservation } from './ExplorationEvidence'
+import { enrichReport } from './report-evidence'
+import { ClassifiedAuditView } from './AssessmentView'
+import { verdictLabel, auditActionKeys as actionKeys } from './assessment'
+import type { Assessment } from './assessment'
+import { classifiedReportHtml } from './classified-report-html'
+import type { ScenarioSnapshot } from './scenario-types'
+import type { ExplorationReport } from './ExplorationEvidence'
+import { Button } from './components'
+import { ApiError, mutateWebsite, useResource } from './api'
+import { dateTime, number } from './format'
+import { getLanguage, t } from './i18n'
+
+interface Finding { outcome: string; rule: string; page: string; location: string; detail: string }
+export interface BrowserStep extends ActionEvidenceData { index: number; action: string; target: string; selector?: string; expected?: string; planId?: string; startedAt: string; beforeUrl: string; afterUrl: string; outcome: string; detail: string; screenshot: string | null; beforeScreenshot?:string|null }
+export interface AuditReport extends ExplorationReport { assessment?:Assessment; scenarioSnapshot?:ScenarioSnapshot; scanKind?:string; auditId?:number; truncatedFindings?:number; recoveredEvidence?:number; mode?: string; steps?: BrowserStep[]; url: string; finishedAt: string; pagesScanned: number; targetsChecked: number; passed: number; failed: number; warnings: number; skipped: number; errorPercent: number | null; limited: boolean; findings: Finding[] }
+interface Audit { id?: number; state: 'NOT_STARTED' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'; scenarioRequest?:ScenarioSnapshot; startedAt?: string; report?: AuditReport; progress?:{stage:string;page:string;pagesVisited:number;actionsAttempted:number;plannedActions:number} }
+const ruleKeys: Record<string, string> = { BROWSER_INTERACTION: 'חוזה ממשק שלא התקיים', BROWSER_VALIDATION: 'אימות שדה שלא התקיים', BROWSER_IMAGE: 'תמונה שלא נטענה', RESOURCE_REDIRECT: "הפניית משאב", BROWSER_PROTECTION: "הגנת גישה", BROWSER_STEP: 'שלב בבדיקת תפקוד', BROWSER_CONSOLE: 'שגיאת JavaScript בדפדפן', BROWSER_NETWORK: 'בקשת רשת בדפדפן', BROWSER_ACTION: 'פעולה שלא בוצעה', BROWSER_LAYOUT: 'פריסת ממשק בדפדפן', BROWSER_SCOPE: 'כיסוי בדיקת הדפדפן', SECURITY_HEADER: 'כותרת אבטחה — בדיקת נוכחות', JAVASCRIPT: 'התנהגות JavaScript בדפדפן', MIXED_CONTENT: 'משאב HTTP בתוך עמוד HTTPS', HTTP: 'תגובת HTTP', TITLE: 'כותרת עמוד', H1: 'כותרת ראשית', VIEWPORT: 'התאמה לנייד — הגדרת viewport', LANG: 'הגדרת שפת העמוד', DESCRIPTION: 'תיאור העמוד', SPEED: 'משך הורדת HTML', IMAGE_ALT: 'תיאור חלופי לתמונה', INPUT_LABEL: 'תווית לשדה קלט', FORMS: 'פעולות בטפסים', EXTERNAL: 'קישור או משאב חיצוני', ACTION: 'פעולה שמשנה מידע', INVALID_LINK: 'כתובת קישור שגויה', UNAVAILABLE: 'לא ניתן לבדוק את היעד', LIMIT: 'מגבלת סריקה', HTML: 'תוכן HTML' }
+const outcomeKeys: Record<string, string> = { PASS: 'עבר', FAIL: 'נכשל', WARN: 'אזהרה', SKIP: 'לא נבדק' }
+const fix = (finding: Finding) => finding.outcome === 'PASS' ? '—' : remediation(finding).action
+const legacyBrowserScope = 'בדיקת דפדפן אנונימית: פתיחה, רענון, עד 8 לחיצות ופריסה בנייד. פעולות כתיבה, רכישות, התחברות ושליחת טפסים חסומות. שינוי שנצפה אינו הוכחה לתקינות עסקית.'
+const browserScopeV2 = 'סריקת מערכת ציבורית: עד 8 מסכים, 40 פעולות וכחמש דקות. ניווט, רכיבי ממשק ואילוצי שדות נבדקים מול ציפייה מפורשת. פעולות כתיבה והתחברות דורשות תרחיש מורשה.'
+const browserScope = 'סריקה מורחבת: עד 40 מסכים, 240 פעולות ו־15 דקות. צילומי רכיבים לפני ואחרי, בחירות, שדות וניווט. פעולות כתיבה והתחברות דורשות תרחיש מורשה; אין הבטחת כיסוי מלא.'
+const staticScope = 'הסריקה מוגבלת לעד 6 עמודים ו־30 יעדים באותו מקור, עד 90 שניות. אינה מריצה JavaScript, שולחת טפסים או בודקת התחברות ורכישות.'
+const scope = (report?: AuditReport) => report?.scanKind==='SCENARIO'?t('תרחיש {0}, גרסה {1}: אימות הציפיות שנשמרו, עד 10 שלבים וכארבע דקות. זה אינו כיסוי לכל האתר.',report.scenarioSnapshot?.name??'',number(report.scenarioSnapshot?.version??0)):t(report?.mode === 'BROWSER' ? (report.engineVersion??0)>=3?browserScope:report.engineVersion===2?browserScopeV2:legacyBrowserScope : staticScope)
+const severity:Record<string,number>={FAIL:0,WARN:1,PASS:2,SKIP:3}
+const orderedFindings=(findings:Finding[])=>findings.map((finding,index)=>({finding,index})).sort((a,b)=>(severity[a.finding.outcome]??4)-(severity[b.finding.outcome]??4)||a.index-b.index).map(item=>item.finding)
+function beforeHtml(step:BrowserStep){return safeImage(step.beforeScreenshot??null)?`<figure><figcaption>${esc(t('לפני הפעולה'))}</figcaption><img style="max-width:100%" alt="${esc(t('לפני הפעולה'))}" src="${safeImage(step.beforeScreenshot??null)}"></figure>`:''}
+const safeImage = (value: string | null) => value && /^data:image\/jpeg;base64,[a-zA-Z0-9+/=]+$/.test(value) && value.length < 500000 ? value : null
+const esc = (value: string | number) => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
+function explorationHtml(report: AuditReport){
+  if(!report.executionPlan||!report.screens)return ''
+  return `${coverageInventoryHtml(report.coverageInventory,planObservation)}<section><h2>${esc(t('מפת מערכת ותוכנית בדיקה'))}</h2><p>${esc(t('תוצאות מאומתות מתייחסות לציפייה הרשומה בלבד. שינוי בממשק אינו הוכחה לתקינות תהליך עסקי שלם.'))}</p>${report.screens.map(screen=>`<article><h3>${esc(screen.title||screen.requestedUrl||screen.url)}</h3><p dir="ltr">${esc(screen.requestedUrl||screen.url)}</p>${safeImage(screen.screenshot)?`<img style="width:640px;max-width:100%" alt="${esc(t('צילום המסך שנבדק'))}" src="${safeImage(screen.screenshot)}">`:''}</article>`).join('')}<div class="report-table"><table><thead><tr>${['פעולה','עמוד','מיקום','תוצאה צפויה','תוצאה בפועל','תוצאה'].map(label=>`<th>${esc(t(label))}</th>`).join('')}</tr></thead><tbody>${report.executionPlan.map(item=>`<tr><td>${esc(item.kind)} · ${esc(item.target)}</td><td>${esc(item.page)}</td><td><code>${esc(item.selector)}</code></td><td>${esc(expectation(item.expected))}</td><td>${esc(planObservation(item.observed||item.reason))}${item.stepIndex!==null?`<p><a href="#step-${item.stepIndex}">${esc(t('ראיה בשלב {0}',number(item.stepIndex)))}</a></p>`:''}</td><td>${esc(report.assessment?.planVerdicts[item.id]?verdictLabel(report.assessment.planVerdicts[item.id]):outcomeLabel(item.status))}</td></tr>`).join('')}</tbody></table></div></section>`
+}
+function reportHtml(audit: Audit) {
+  const report = audit.report!
+  if(report.assessment)return classifiedReportHtml(report,scope(report),requirementReport(report)+explorationHtml(report),stepsHtml(report))
+  const headers = ['תוצאה', 'סוג בדיקה', 'עמוד', 'מיקום', 'פרטים', 'תיקון מומלץ']
+  return `<!doctype html><html lang="${getLanguage()}" dir="${document.documentElement.dir}"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:"><title>RamI/O ${esc(t('דוח בדיקות'))}</title><style>body{font:15px/1.7 Arial,sans-serif;background:#f9f0ea;color:#523b37;padding:24px;max-width:1400px;margin:auto}h1{font-size:28px}.report-table{overflow-x:auto}table{min-width:1000px;border-collapse:collapse;width:100%;background:#fffdfa}td,th{padding:10px;border:1px solid #dbc8bd;text-align:start;overflow-wrap:anywhere;max-width:400px}.FAIL{color:#923c2e}.PASS{color:#286744}.WARN{color:#85601e}code{white-space:pre-wrap}p{overflow-wrap:anywhere}</style><h1>RamI/O — ${esc(t('דוח בדיקות'))}</h1><p dir="ltr">${esc(report.url)}</p><p>${esc(dateTime(report.finishedAt))}</p><p>${esc(t('כשלים מתוך בדיקות שהוכרעו'))}: <bdi dir="ltr">${esc(report.failed)} / ${report.passed + report.failed} (${esc(number(report.errorPercent, 2))}${report.errorPercent !== null ? '%' : ''})</bdi></p><p>${esc(t('אזהרות'))}: ${report.warnings} · ${esc(t('לא נבדק'))}: ${report.skipped} · ${esc(t('עמודים שנסרקו'))}: ${report.pagesScanned} · ${esc(t('יעדים שנבדקו'))}: ${report.targetsChecked}</p><p>${esc(scope(report))}</p><p>${esc(t('אחוז השגיאות הוא נכשל חלקי עבר ונכשל. אזהרות ודילוגים אינם נכללים; זה אינו ציון לכל האתר.'))}</p>${report.recoveredEvidence?`<p>${esc(t('ממצאי כשל צורפו מתוך שלבי הבדיקה השמורים: {0}.',number(report.recoveredEvidence)))}</p>`:''}${report.truncatedFindings?`<p>${esc(t('רשימת הראיות הוגבלה: {0} ממצאים נוספים אינם מוצגים. הסיכומים כוללים אותם.',number(report.truncatedFindings)))}</p>`:''}${report.limited || report.pagesScanned === 0 ? `<p>${esc(t('הכיסוי חלקי או שלא התקבל HTML לבדיקה. אין להסיק שהאתר כולו תקין.'))}</p>` : ''}<div class="report-table"><table><thead><tr>${headers.map(label => `<th>${esc(t(label))}</th>`).join('')}</tr></thead><tbody>${orderedFindings(report.findings).map(f => `<tr><td class="${esc(f.outcome)}">${esc(t(outcomeKeys[f.outcome] ?? f.outcome))}</td><td>${esc(t(ruleKeys[f.rule] ?? f.rule))}</td><td><bdi>${esc(f.page)}</bdi></td><td><code>${esc(f.location)}</code></td><td><bdi>${esc(f.detail)}</bdi></td><td>${esc(fix(f))}</td></tr>`).join('')}</tbody></table></div>${explorationHtml(report)}${coverageHtml(report)}${stepsHtml(report)}${solutionsHtml(report)}</html>`
+}
+
+function coverageHtml(report: AuditReport) { return report.coverage ? `<p>${esc(t("פעולות שבוצעו: {0}; רכיבים שהתגלו: {1}; רכיבים שסווגו: {2}", number(report.coverage.attemptedInteractions), number(report.coverage.discoveredControls), number(report.coverage.inspectedControls)))}</p>` : "" }
+function solutionsHtml(report: AuditReport) {
+  const groups = new Map<string, ReturnType<typeof remediation>>()
+  for (const finding of report.findings.filter(f => f.outcome !== 'PASS')) {
+    const solution = remediation(finding)
+    groups.set(solution.category + solution.action, solution)
+  }
+  return `<section style="break-before:page"><h2>${esc(t('פתרונות לממצאים'))}</h2>${[...groups.values()].map(solution => `<article><h3>${esc(solution.category)}</h3><p>${esc(solution.explanation)}</p><h4>${esc(t('מה לעשות'))}</h4><p>${esc(solution.action)}</p><h4>${esc(t('איך לוודא שהתיקון הצליח'))}</h4><p>${esc(solution.verify)}</p></article>`).join('')}</section>`
+}
+function stepsHtml(report: AuditReport) {
+  if (!report.steps) return ''
+  return `<h2>${esc(t('תהליך הבדיקה המלא'))}</h2>${report.steps.map(step => `<section id="step-${step.index}"><h3>${step.index}. ${esc(t(actionKeys[step.action] ?? step.action))}: ${esc(step.target)}</h3><p>${esc(dateTime(step.startedAt))} · ${esc(report.assessment?.stepVerdicts[String(step.index)]?verdictLabel(report.assessment.stepVerdicts[String(step.index)]):t(outcomeKeys[step.outcome] ?? step.outcome))}</p><p dir="ltr">${esc(step.beforeUrl)} → ${esc(step.afterUrl)}</p>${actionEvidenceHtml(step,report)}${beforeHtml(step)}${safeImage(step.screenshot) ? `<img alt="${esc(t('צילום מסך של שלב הבדיקה'))}" style="max-width:100%;width:640px" src="${safeImage(step.screenshot)}">` : ''}</section>`).join('')}`
+}
+export function AuditControls({ id, browser = false, reportId }: { id: number; browser?: boolean; reportId?: number }) {
+  const endpoint = reportId ? `/api/websites/${id}/audit/reports/${reportId}` : `/api/websites/${id}/audit${browser ? '/browser' : ''}`
+  const resource = useResource<Audit>(endpoint, true)
+  const active = useResource<{ running: boolean; name?: string }>(reportId ? null : '/api/audits/active', true)
+  const [now, setNow] = useState(Date.now())
+  const [filter, setFilter] = useState('ALL')
+  const [starting, setStarting] = useState(false)
+  const [stopping,setStopping]=useState(false)
+  const [acceptedId, setAcceptedId] = useState<number | null>(null)
+  const pending = useRef(false)
+  const [error, setError] = useState('')
+  const dialog = useRef<HTMLDialogElement>(null)
+  const audit = resource.data?.report?{...resource.data,report:resource.data.report.assessment?resource.data.report:enrichReport(resource.data.report)}:resource.data
+  const running = audit?.state === 'RUNNING' || starting || acceptedId !== null && audit?.id !== acceptedId && !resource.error
+  useEffect(() => { if (resource.error) setAcceptedId(null) }, [resource.error])
+  useEffect(() => { setAcceptedId(null); setError(''); dialog.current?.close() }, [id, browser])
+  useEffect(() => { window.addEventListener('ramio-audit-changed', active.reload); return () => window.removeEventListener('ramio-audit-changed', active.reload) }, [active.reload])
+  useEffect(() => { if (reportId) return; const timer = window.setInterval(active.reload, 3000); return () => clearInterval(timer) }, [active.reload, reportId])
+  useEffect(() => { if (!running) return; const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer) }, [running])
+  useEffect(() => { if (audit?.state !== 'RUNNING') return; const timer = window.setInterval(resource.reload, 2500); return () => clearInterval(timer) }, [audit?.state, resource.reload])
+  async function start() {
+    if (reportId || pending.current || running) return
+    pending.current = true; setStarting(true); setError('')
+    try { const accepted = await mutateWebsite<{ id: number }>(endpoint, 'POST'); setAcceptedId(accepted!.id); resource.reload(); window.dispatchEvent(new Event('ramio-audit-changed')) }
+    catch (failure) { setError(failure instanceof ApiError && failure.status === 503 ? 'סריקה אחרת פועלת כעת. המתיני לסיומה ואז הפעילי סריקה נוספת.' : 'לא התקבל אישור להפעלת הסריקה. רענני את המצב לפני ניסיון נוסף.'); active.reload() }
+    finally { pending.current = false; setStarting(false) }
+  }
+  function download() {
+    if (!audit?.report) return
+    const url = URL.createObjectURL(new Blob([reportHtml(audit)], { type: 'text/html;charset=utf-8' }))
+    const link = document.createElement('a'); link.href = url; link.download = `ramio-${browser ? 'browser' : 'report'}-${id}-${audit.id}.html`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+  async function cancel(){
+    if(stopping||!audit?.id)return
+    setStopping(true)
+    try{await mutateWebsite(`/api/websites/${id}/audit/browser/cancel?reportId=${audit.id}`,'POST');setAcceptedId(null);resource.reload();active.reload()}
+    catch{setError('לא התקבל אישור לעצירת הסריקה. רענני את המצב לפני ניסיון נוסף.')}
+    finally{setStopping(false)}
+  }
+  if(audit?.report?.assessment&&!running)return <ClassifiedAuditView id={id} report={{...audit.report,auditId:audit.id}} scopeText={scope(audit.report)} download={download} start={()=>{void start()}} canStart={!reportId} disabled={resource.loading||!!active.data?.running}/>
+  return <div className="audit-controls"><div className="audit-card-heading"><span className="audit-mode-icon"><ScanSearch size={20} /></span><div><h3>{t(browser ? "בדיקת תפקוד בדפדפן" : "סריקה מפורטת")}</h3><p>{t(audit?.scenarioRequest ? "תרחיש מוגדר — עד 10 שלבים וכארבע דקות." : browser ? "סריקה מורחבת עם צילומי רכיבים — עד 15 דקות." : "עמודים, קישורים ומשאבים — עד 90 שניות.")}</p></div></div>{running && <div className="scan-progress" role="status"><progress aria-label={t("סריקה מתבצעת…")} /><span>{t("סריקה מתבצעת…")} · <bdi>{Math.max(0, Math.floor((now - Date.parse(audit?.startedAt ?? new Date(now).toISOString())) / 1000))} s</bdi></span></div>}{!running && active.data?.running && <p className="scan-busy">{t("סריקה פעילה עבור {0}. ניתן להתחיל לאחר סיומה.", active.data.name ?? t("המערכת"))}</p>}{running && audit?.progress && <div className="live-discovery"><strong>{t("התקדמות גילוי המערכת")}</strong><p>{t("מסכים: {0}; פעולות: {1}; בדיקות בתוכנית: {2}", number(audit.progress.pagesVisited), number(audit.progress.actionsAttempted), number(audit.progress.plannedActions))}</p><p><bdi>{audit.progress.page}</bdi></p></div>}{browser && running && audit?.id && <Button disabled={stopping} onClick={() => { void cancel() }}>{t(stopping ? "עוצרים…" : "עצירת הסריקה")}</Button>}{audit?.state === "CANCELLED" && <p role="status">{t("הסריקה בוטלה. לא הופק דוח מלא.")}</p>}<div className="audit-buttons">{audit?.report && <Link className="button button-secondary" to={`/websites/${id}/solutions?mode=${browser ? "browser" : "static"}&audit=${audit?.id ?? ""}`}>{t("פתרונות לממצאים")}</Link>}{!reportId && <Button onClick={() => { void start() }} disabled={running || resource.loading || !!active.data?.running} title={t(browser ? browserScope : staticScope)}><ScanSearch size={15} />{running ? t('סריקה מתבצעת…') : t(browser ? 'בדיקת תפקוד בדפדפן' : 'סריקה מפורטת')}</Button>}{audit?.report && <><Button onClick={() => dialog.current?.showModal()}>{t('ממצאים')}</Button><Button onClick={download}><FileDown size={15} />{t('הורדת דוח')}</Button></>}</div>{audit?.report && <p className="audit-summary"><span className="audit-report-time">{t("מועד הבדיקה")}: <time dateTime={audit.report.finishedAt}>{dateTime(audit.report.finishedAt)}</time></span>{t('כשלים מתוך בדיקות שהוכרעו')}: <bdi dir="ltr">{audit.report.failed}/{audit.report.failed + audit.report.passed}</bdi> · {number(audit.report.errorPercent, 2)}{audit.report.errorPercent !== null && '%'} · {t('אזהרות')}: {audit.report.warnings} · {t('לא נבדק')}: {audit.report.skipped}</p>}{(error || resource.error || audit?.state === 'FAILED') && <p className="inline-check-error" role="alert">{t(error || 'הסריקה לא הושלמה או שהדוח אינו זמין. אפשר לנסות שוב.')}<button className="audit-retry" onClick={resource.reload}>{t('רענון')}</button></p>}
+    <dialog ref={dialog} className="audit-dialog" aria-labelledby={`audit-title-${id}-${browser ? 'browser' : 'static'}`}><button className="dialog-close" aria-label={t('סגירת חלונית')} onClick={() => dialog.current?.close()}><X size={20} /></button><h2 id={`audit-title-${id}-${browser ? 'browser' : 'static'}`}>{t('דוח בדיקות')}</h2>{audit?.report && <><p className="audit-scope">{scope(audit.report)}</p>{audit.report.coverage && <p>{t("פעולות שבוצעו: {0}; רכיבים שהתגלו: {1}; רכיבים שסווגו: {2}", number(audit.report.coverage.attemptedInteractions), number(audit.report.coverage.discoveredControls), number(audit.report.coverage.inspectedControls))}</p>}<p className="audit-scope">{t('אחוז השגיאות הוא נכשל חלקי עבר ונכשל. אזהרות ודילוגים אינם נכללים; זה אינו ציון לכל האתר.')}</p><p>{t('עמודים שנסרקו')}: {audit.report.pagesScanned} · {t('יעדים שנבדקו')}: {audit.report.targetsChecked}</p>{(audit.report.limited || audit.report.pagesScanned === 0) && <p className="form-error">{t('הכיסוי חלקי או שלא התקבל HTML לבדיקה. אין להסיק שהאתר כולו תקין.')}</p>}{!!audit.report.recoveredEvidence && <p>{t("ממצאי כשל צורפו מתוך שלבי הבדיקה השמורים: {0}.",number(audit.report.recoveredEvidence))}</p>}{!!audit.report.truncatedFindings && <p className="form-error">{t("רשימת הראיות הוגבלה: {0} ממצאים נוספים אינם מוצגים. הסיכומים כוללים אותם.",number(audit.report.truncatedFindings))}</p>}<ExplorationEvidence report={audit.report} websiteId={id} />{audit.report.steps && <section className="browser-steps"><h3>{t('תהליך הבדיקה המלא')}</h3>{audit.report.steps.map(step => <details key={step.index} data-step={step.index}><summary>{step.index}. {t(actionKeys[step.action] ?? step.action)} — {step.target} · {t(outcomeKeys[step.outcome])}</summary><p>{dateTime(step.startedAt)}</p><p><bdi>{step.beforeUrl} → {step.afterUrl}</bdi></p><ActionEvidence step={step} report={audit.report}/>{safeImage(step.beforeScreenshot ?? null) && <figure><figcaption>{t("לפני הפעולה")}</figcaption><img alt={t("לפני הפעולה")} src={safeImage(step.beforeScreenshot ?? null)!} loading="lazy" /></figure>}{safeImage(step.screenshot) && <img alt={t('צילום מסך של שלב הבדיקה')} src={safeImage(step.screenshot)!} loading="lazy" />}</details>)}</section>}<label className="audit-filter">{t('סינון ממצאים')}<select value={filter} onChange={event => setFilter(event.target.value)}><option value="ALL">{t('כל הממצאים')}</option>{Object.entries(outcomeKeys).map(([key, label]) => <option key={key} value={key}>{t(label)}</option>)}</select></label><div className="table-scroll" tabIndex={0}><table><thead><tr>{['תוצאה', 'סוג בדיקה', 'עמוד', 'מיקום', 'פרטים', 'תיקון מומלץ'].map(label => <th key={label}>{t(label)}</th>)}</tr></thead><tbody>{orderedFindings(audit.report.findings).filter(finding => filter === 'ALL' || finding.outcome === filter).map((finding, index) => <tr key={index}><td><span className={`audit-outcome ${finding.outcome}`}>{t(outcomeKeys[finding.outcome])}</span></td><td>{t(ruleKeys[finding.rule] ?? finding.rule)}</td><td><bdi>{finding.page}</bdi></td><td><code>{finding.location}</code></td><td><bdi>{finding.detail}</bdi></td><td>{fix(finding)}{finding.outcome !== "PASS" && <Link className="solution-link" to={`/websites/${id}/solutions?mode=${browser ? "browser" : "static"}&audit=${audit?.id ?? ""}&rule=${encodeURIComponent(finding.rule)}`} onClick={() => dialog.current?.close()}>{t("פתרון מפורט")}</Link>}</td></tr>)}</tbody></table></div><Button onClick={download}>{t('הורדת דוח')}</Button></>}</dialog>
+  </div>
+}

@@ -1,0 +1,90 @@
+name: ramio
+
+services:
+  backend:
+    profiles: [app]
+    image: ramio-backend:local
+    build:
+      context: .
+      target: backend
+    init: true
+    environment:
+      RAMIO_DATABASE_URL: jdbc:postgresql://postgres:5432/ramio
+      RAMIO_DATABASE_USER: ${RAMIO_DATABASE_USER:?Local database user is required}
+      RAMIO_DATABASE_PASSWORD: ${RAMIO_DATABASE_PASSWORD:?Local database password is required}
+      RAMIO_SCHEDULER_ENABLED: ${RAMIO_SCHEDULER_ENABLED:-true}
+      RAMIO_AI_PROVIDER: ${RAMIO_AI_PROVIDER:-OPENAI}
+      RAMIO_AI_MODEL: ${RAMIO_AI_MODEL:-}
+      RAMIO_AI_API_KEY: ${RAMIO_AI_API_KEY:-}
+      RAMIO_OLLAMA_URL: ${RAMIO_OLLAMA_URL:-http://host.docker.internal:11434/v1/chat/completions}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=384m,mode=1777
+      - /app/.tools:size=64m,mode=1777
+    shm_size: 256m
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/seccomp_profile.json
+    cap_drop: [ALL]
+    pids_limit: 512
+    mem_limit: 2g
+    restart: unless-stopped
+
+  frontend:
+    profiles: [app]
+    image: ramio-frontend:local
+    build:
+      context: .
+      target: frontend
+    ports:
+      - "127.0.0.1:${RAMIO_APP_PORT:-5180}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ramio
+      POSTGRES_USER: ${RAMIO_DATABASE_USER:?Run scripts/database.ps1 start first}
+      POSTGRES_PASSWORD: ${RAMIO_DATABASE_PASSWORD:?Local database password is required}
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  postgres-test:
+    image: postgres:17
+    profiles: [test]
+    environment:
+      POSTGRES_DB: ramio_test
+      POSTGRES_USER: ${RAMIO_TEST_DATABASE_USER:?Local test user is required}
+      POSTGRES_PASSWORD: ${RAMIO_TEST_DATABASE_PASSWORD:?Local test password is required}
+    ports:
+      - "127.0.0.1:15433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  postgres_data:

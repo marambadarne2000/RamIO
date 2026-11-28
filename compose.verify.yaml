@@ -1,0 +1,89 @@
+name: ramio-container-verify
+services:
+  postgres-test:
+    image: postgres:17
+    profiles: [checks]
+    environment:
+      POSTGRES_DB: ramio_test
+      POSTGRES_USER: ramio_test
+      POSTGRES_PASSWORD: ${RAMIO_VERIFY_PASSWORD:?Verification password required}
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U ramio_test -d ramio_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  checks:
+    image: ramio-checks:local
+    profiles: [checks]
+    init: true
+    environment:
+      RAMIO_TEST_DATABASE_URL: jdbc:postgresql://postgres-test:5432/ramio_test
+      RAMIO_TEST_DATABASE_USER: ramio_test
+      RAMIO_TEST_DATABASE_PASSWORD: ${RAMIO_VERIFY_PASSWORD:?Verification password required}
+      RAMIO_PREVIEW_URL: http://frontend:8080
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    volumes:
+      - ./.tools/container-checks:/app/.tools
+    shm_size: 256m
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/seccomp_profile.json
+    cap_drop: [ALL]
+    pids_limit: 768
+    mem_limit: 3g
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ramio
+      POSTGRES_USER: ramio_verify
+      POSTGRES_PASSWORD: ${RAMIO_VERIFY_PASSWORD:?Verification password required}
+    volumes:
+      - verify_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U ramio_verify -d ramio"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  backend:
+    image: ramio-backend:local
+    init: true
+    environment:
+      RAMIO_DATABASE_URL: jdbc:postgresql://postgres:5432/ramio
+      RAMIO_DATABASE_USER: ramio_verify
+      RAMIO_DATABASE_PASSWORD: ${RAMIO_VERIFY_PASSWORD:?Verification password required}
+      RAMIO_SCHEDULER_ENABLED: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=384m,mode=1777
+      - /app/.tools:size=64m,mode=1777
+    shm_size: 256m
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./docker/seccomp_profile.json
+    cap_drop: [ALL]
+    pids_limit: 512
+    mem_limit: 2g
+  frontend:
+    image: ramio-frontend:local
+    ports:
+      - "127.0.0.1:${RAMIO_VERIFY_PORT:-5181}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+volumes:
+  verify_data:

@@ -1,0 +1,23 @@
+import assert from 'node:assert/strict'
+import {createCoverageInventory} from './coverage-inventory.mjs'
+const root='https://fixture.example/'
+const create=options=>createCoverageInventory({origin:new URL(root).origin,readOnlyUrl:url=>!url.includes('/delete'),...options})
+const result=controls=>({total:controls.length,controls,formTotal:1,forms:[{tag:'FORM',selector:'#form',name:'Contact',formMethod:'post',formAction:root+'send',visible:true}]})
+const ledger=create()
+ledger.observe(root,result([{tag:'BUTTON',selector:'#ok',name:'Open',visible:true},{tag:'INPUT',selector:'#hidden',name:'Hidden',visible:false},{tag:'A',selector:'#link',href:root+'next',name:'Next',visible:true},{tag:'A',selector:'#foreign',href:'https://external.example/',name:'External',visible:true},{tag:'A',selector:'#delete',href:root+'delete',name:'Delete',visible:true}]))
+const finished=ledger.finish({screens:[{id:'s1',requestedUrl:root,url:root,outcome:'PASS'}],plan:[{id:'p1',page:root,selector:'#ok',stepIndex:1,status:'FAIL'},{id:'p2',page:root,selector:'#hidden',stepIndex:null,status:'SKIP',reason:'HIDDEN_CONTROL'}],stopReason:'TIME_BUDGET'})
+assert.equal(finished.wholeSystemVerified,false)
+assert.equal(finished.summary.elementsDiscovered,6)
+assert.equal(finished.summary.elementsAttempted,1,'An attempted failure is counted as attempted, never as passed')
+assert.equal(finished.elements.find(e=>e.selector==='#form').reasons[0],'FORM_SUBMISSION_REQUIRES_SCENARIO')
+assert.equal(finished.elements.find(e=>e.selector==='#hidden').reasons[0],'HIDDEN_CONTROL')
+assert.equal(finished.pages.find(p=>p.url.endsWith('/next')).reason,'TIME_BUDGET')
+assert.equal(finished.pages.find(p=>p.url.includes('external.example')).reason,'EXTERNAL_ORIGIN')
+assert.equal(finished.pages.find(p=>p.url.endsWith('/delete')).reason,'STATE_CHANGING_ACTION')
+const redirected=ledger.finish({screens:[{id:'s1',requestedUrl:root,url:root+'login',outcome:'PASS'}],plan:[],stopReason:'EXPLORATION_BUDGET'})
+assert.equal(redirected.pages[0].status,'ATTEMPTED');assert.equal(redirected.pages[0].reason,'NAVIGATION_TARGET_NOT_REACHED')
+const bounded=create({maxEntries:1,maxPages:1});bounded.observe(root,{...result([{tag:'A',selector:'#many',href:root+'next',name:'Next'}]),total:1001})
+const limited=bounded.finish({screens:[],plan:[],stopReason:'CANCELLED'})
+assert.deepEqual(new Set(limited.limits),new Set(['DOM_INVENTORY_LIMIT','PAGE_INVENTORY_LIMIT','ELEMENT_INVENTORY_LIMIT']))
+assert.equal(limited.pages[0].reason,'CANCELLED')
+console.log('PASS: discovery vs attempted checks, forms, hidden controls, excluded origins, skipped writes, redirect gaps, cancellation and inventory limits')

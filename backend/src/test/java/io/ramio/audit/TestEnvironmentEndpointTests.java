@@ -1,0 +1,28 @@
+package io.ramio.audit;
+import io.ramio.website.*;
+import io.ramio.storage.WebsiteRepository;
+import java.net.*;import java.net.http.*;import java.util.*;
+import org.junit.jupiter.api.*;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import tools.jackson.databind.JsonNode;import tools.jackson.databind.json.JsonMapper;
+import static org.assertj.core.api.Assertions.*;import static org.mockito.Mockito.*;import static org.mockito.ArgumentMatchers.*;
+@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT) @ActiveProfiles("test")
+class TestEnvironmentEndpointTests {
+ @LocalServerPort int port;@Autowired JdbcTemplate jdbc;@Autowired WebsiteRepository repository;@Autowired WebsiteManagementService websites;@Autowired AuditJobLock jobs;@MockitoBean BrowserAuditEngine browser;
+ static final HttpClient client=HttpClient.newHttpClient();final JsonMapper json=JsonMapper.builder().build();long site;
+ @BeforeEach void setup(){assertThat(jdbc.queryForObject("select current_database()",String.class)).isEqualTo("ramio_test");repository.deleteAll();site=websites.create("Test environment","https://example.com/").id();}
+ @AfterEach void cleanup()throws Exception{for(int n=0;n<100;n++){try(var lease=jobs.tryAcquire()){if(lease!=null){repository.deleteAll();return;}}Thread.sleep(20);}fail("Worker still running");}@AfterAll static void close(){client.close();}
+ String base(){return "/api/websites/"+site+"/scenarios";}
+ HttpResponse<String> request(String path,String method,Object body)throws Exception{return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).header("Content-Type","application/json").method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(),HttpResponse.BodyHandlers.ofString());}
+ Map<String,Object> input(){return new HashMap<>(Map.of("name","Login","startPath","/login","targetRevision",0,"profile",Map.of("mode","TEST_ENVIRONMENT","writes",List.of(Map.of("method","POST","path","/login"))),"steps",List.of(Map.of("action","FILL","selector","#password","value","{{password}}","expectation","VISIBLE","expectedSelector","#login"))));}
+ long create()throws Exception{var response=request(base(),"POST",input());assertThat(response.statusCode()).isEqualTo(201);return json.readTree(response.body()).path("id").asLong();}
+ @Test void writesRequirePerRunAuthorizationAndAllEphemeralValues()throws Exception{long id=create();String run=base()+"/"+id+"/run?version=1";assertThat(request(run,"POST",null).statusCode()).isEqualTo(400);assertThat(request(run,"POST",Map.of("authorized",true)).statusCode()).isEqualTo(400);assertThat(request(run,"POST",Map.of("authorized",true,"secrets",Map.of("bad name","x"))).statusCode()).isEqualTo(400);assertThat(jdbc.queryForObject("SELECT count(*) FROM website_audits",Integer.class)).isZero();}
+ @Test void secretsReachOnlyEphemeralWorkerInputAndNotDatabase()throws Exception{long id=create();var observed=new java.util.concurrent.atomic.AtomicReference<Map<String,String>>();when(browser.scan(anyString(),any(),any(JsonNode.class),anyMap())).thenAnswer(call->{observed.set(new HashMap<>(call.getArgument(3)));return json.readTree(json.writeValueAsString(Map.of("mode","BROWSER","scanKind","SCENARIO","scenarioSnapshot",call.getArgument(2),"steps",List.of(),"executionPlan",List.of(),"findings",List.of())));});var response=request(base()+"/"+id+"/run?version=1","POST",Map.of("authorized",true,"secrets",Map.of("password","private-runtime-password")));assertThat(response.statusCode()).isEqualTo(202);for(int n=0;n<100&&observed.get()==null;n++)Thread.sleep(20);assertThat(observed.get()).containsEntry("password","private-runtime-password");for(int n=0;n<100&&jdbc.queryForObject("SELECT count(*) FROM website_audits WHERE state='RUNNING'",Integer.class)>0;n++)Thread.sleep(20);assertThat(jdbc.queryForList("SELECT definition FROM website_scenarios").toString()).doesNotContain("private-runtime-password");assertThat(jdbc.queryForList("SELECT scenario_request,report,progress FROM website_audits").toString()).doesNotContain("private-runtime-password");}
+ @Test void literalCredentialsAndUnscopedWritePermissionsAreRejected()throws Exception{var value=input();value.put("steps",List.of(Map.of("action","FILL","selector","#password","value","never-store-this","expectation","VISIBLE","expectedSelector","#login")));assertThat(request(base(),"POST",value).statusCode()).isEqualTo(400);for(var rule:List.of(Map.of("method","GET","path","/login"),Map.of("method","POST","path","https://evil.example/login"),Map.of("method","POST","path","/login?target=other"))){value=input();value.put("profile",Map.of("mode","TEST_ENVIRONMENT","writes",List.of(rule)));assertThat(request(base(),"POST",value).statusCode()).isEqualTo(400);}}
+ @Test void authenticatedRunsRequireHttps()throws Exception{websites.patch(site,new WebsiteManagementService.Patch(null,"http://example.com/",null,true));var value=input();value.put("targetRevision",websites.snapshot(site).targetRevision());var created=request(base(),"POST",value);long id=json.readTree(created.body()).path("id").asLong();assertThat(request(base()+"/"+id+"/run?version=1","POST",Map.of("authorized",true,"secrets",Map.of("password","fixture"))).statusCode()).isEqualTo(400);}
+}
