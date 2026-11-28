@@ -149,7 +149,7 @@ export async function runBrowserAudit(config) {
       let bytes
       const mask=testMode?[page.locator('input,textarea,[contenteditable=true]'),...[...sensitive].map(value=>page.getByText(value,{exact:false}))]:[]
       for(const quality of [45,25,10]){bytes=await page.screenshot({type:'jpeg',quality,clip,mask,animations:'disabled',timeout:3500});if(bytes.length<100000)break}
-      if(bytes.length>=100000){limited=true;return {status:'UNAVAILABLE',reason:'IMAGE_SIZE_LIMIT',image:null,scope:clip?'element-context':'viewport',selector}} 
+      if(bytes.length>=100000){limited=true;return {status:'UNAVAILABLE',reason:'IMAGE_SIZE_LIMIT',image:null,scope:clip?'element-context':'viewport',selector}}
       const image='data:image/jpeg;base64,'+bytes.toString('base64')
       // Reserve screen-map images separately; the serialized report must stay below the 32 MiB bridge limit.
       if(!screenEvidence){if(timelineImageChars+image.length>16*1024*1024){limited=true;return {status:'UNAVAILABLE',reason:'TIMELINE_IMAGE_BUDGET',image:null,scope:clip?'element-context':'viewport',selector}} timelineImageChars+=image.length}
